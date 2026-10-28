@@ -57,6 +57,8 @@ type
     [Test]
     procedure TestSAXAttributeStringsAreReleased;
     [Test]
+    procedure TestSAXHandlerExceptionReachesCaller;
+    [Test]
     procedure TestCreateRootAndChildDeclareTheirNamespaces;
     [Test]
     procedure TestCreateElementNsAndAddChildNsDeclareTheirNamespaces;
@@ -366,6 +368,32 @@ begin
   if Kept = nil then
     for var I := 0 to High(Attributes) do
       Kept := Kept + [Attributes[I].Name, Attributes[I].Value];
+end;
+
+type
+  ESAXHandlerFailure = class(Exception)
+  public
+    Code: Integer;
+  end;
+
+  // Records the elements it starts and fails on the one named RaiseAt
+  TFailingHandler = class(TSAXCustomParser)
+  protected
+    procedure DoStartElement(const LocalName, Prefix, URI: string; const Namespaces: TSAXNamespaces; const Attributes: TSAXAttributes); override;
+  public
+    Started: string;
+    RaiseAt: string;
+  end;
+
+procedure TFailingHandler.DoStartElement(const LocalName, Prefix, URI: string; const Namespaces: TSAXNamespaces; const Attributes: TSAXAttributes);
+begin
+  Started := Started + LocalName;
+  if LocalName = RaiseAt then
+  begin
+    var E := ESAXHandlerFailure.Create('failed at ' + LocalName);
+    E.Code := 42;
+    raise E;
+  end;
 end;
 
 function TextStylesheet(const OutputEncoding: string = ''): string;
@@ -803,6 +831,71 @@ begin
       Assert.AreEqual<Integer>(1, StringRefCount(Parser.Kept[I]), Parser.Kept[I]);
   finally
     Parser.Free;
+  end;
+end;
+
+// An exception a SAX handler raises reaches the caller of Parse as the very object the handler
+// raised, with its class, message and fields, whatever the parser reads; the parser stops at the
+// failing element and parses the next document as usual.
+procedure TXMLHelpersTest.TestSAXHandlerExceptionReachesCaller;
+const
+  Xml: RawByteString = '<a><b/><c/></a>';
+
+  procedure Check(const Source: string; const Run: TProc<TFailingHandler>);
+  begin
+    var Parser := TFailingHandler.Create;
+    try
+      Parser.RaiseAt := 'b';
+      var Code := 0;
+      try
+        Run(Parser);
+      except
+        on E: ESAXHandlerFailure do
+        begin
+          Assert.AreEqual('failed at b', E.Message, Source);
+          Code := E.Code;
+        end;
+      end;
+      Assert.AreEqual(42, Code, Source + ': ESAXHandlerFailure expected');
+      Assert.AreEqual('ab', Parser.Started, Source + ': parsing stops at the failing element');
+
+      Parser.RaiseAt := '';
+      Parser.Started := '';
+      Assert.IsTrue(Parser.Parse(Xml), Source + ': next parse');
+      Assert.AreEqual('abc', Parser.Started, Source + ': next parse');
+    finally
+      Parser.Free;
+    end;
+  end;
+
+begin
+  Check('memory',
+    procedure(Parser: TFailingHandler)
+    begin
+      Parser.Parse(Xml);
+    end);
+
+  Check('stream',
+    procedure(Parser: TFailingHandler)
+    begin
+      var Stream := TBytesStream.Create(BytesOf(Xml));
+      try
+        Parser.Parse(Stream);
+      finally
+        Stream.Free;
+      end;
+    end);
+
+  var FileName := TPath.Combine(TPath.GetDirectoryName(TPath.GetFullPath(ParamStr(0))), 'LX2-sax-failure.xml');
+  TFile.WriteAllBytes(FileName, BytesOf(Xml));
+  try
+    Check('file',
+      procedure(Parser: TFailingHandler)
+      begin
+        Parser.ParseFile(FileName);
+      end);
+  finally
+    TFile.Delete(FileName);
   end;
 end;
 

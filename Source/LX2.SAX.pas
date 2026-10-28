@@ -45,21 +45,24 @@ type
   /// SAX Parser base class
   /// </summary>
   /// <remarks>
-  /// Since parser written in plain C we cannot raise exceptions in callbacks,
-  /// so callbacks hides exceptions in try except block then store exception information and stop parsing,
-  /// After parser completes we can raise exception
+  /// An exception must not unwind through the frames of libxml2, so a callback catches it,
+  /// keeps the exception object itself and stops the parser; the Parse method that runs the
+  /// parser raises that same object again once libxml2 has returned. The caller gets the class,
+  /// message and fields the handler raised, as if there were no C frames in between.
   /// </remarks>
   TLX2SAXParserWrapper = class(TObject)
   private
     FOptions: TXmlParserOptions;
+    FException: Exception;
+    procedure RaisePendingException;
   protected
     SAX: xmlSAXHandler;
     Ctxt: xmlParserCtxtPtr;
-    FWasException: Boolean;
-    FExceptionClass: TClass;
-    FExceptionMessage: string;
     procedure PrepareContext; virtual;
   protected
+    /// <summary>Called by a callback from inside its except block: keeps the exception being
+    /// handled, E, for the running Parse to raise and stops the parser. Only the first
+    /// exception of a parse is kept.</summary>
     procedure DoException(E: Exception);
     procedure SetDocumentLocator(loc: xmlSAXLocatorPtr); virtual;
     procedure StartDocument; virtual;
@@ -521,6 +524,8 @@ destructor TLX2SAXParserWrapper.Destroy;
 begin
   if Ctxt <> nil then
     xmlFreeParserCtxt(Ctxt);
+  // Kept by a parse that another exception left before it could raise this one
+  FException.Free;
   inherited;
 end;
 
@@ -531,7 +536,7 @@ end;
 
 function TLX2SAXParserWrapper.Parse(const Data: Pointer; Size: NativeUInt): Boolean;
 begin
-  FWasException := False;
+  FreeAndNil(FException);
 
   Ctxt := xmlCreatePushParserCtxt(@sax, Self, nil, 0, nil);
   try
@@ -543,8 +548,7 @@ begin
     xmlFreeParserCtxt(Ctxt);
     Ctxt := nil;
   end;
-  if FWasException then
-    raise Exception(FExceptionClass).Create(FExceptionMessage);
+  RaisePendingException;
 end;
 
 function TLX2SAXParserWrapper.Parse(const Data: TBytes): Boolean;
@@ -558,7 +562,7 @@ const
 var
   Chunk: array[0..BufferSize - 1] of Byte;
 begin
-  FWasException := False;
+  FreeAndNil(FException);
 
   Ctxt := xmlCreatePushParserCtxt(@sax, Self, nil, 0, nil);
   try
@@ -567,6 +571,9 @@ begin
     while ChunkSize > 0 do
     begin
       xmlParseChunk(ctxt, @Chunk, ChunkSize, 0);
+      // The parser is stopped: the rest of the stream is not needed
+      if FException <> nil then
+        Break;
       ChunkSize := Stream.Read(Chunk, BufferSize);
     end;
     xmlParseChunk(ctxt, nil, 0, 1);
@@ -576,9 +583,7 @@ begin
     xmlFreeParserCtxt(Ctxt);
     Ctxt := nil;
   end;
-
-  if FWasException then
-    raise Exception(FExceptionClass).Create(FExceptionMessage);
+  RaisePendingException;
 end;
 
 function TLX2SAXParserWrapper.ParseFile(const FileName: string): Boolean;
@@ -588,7 +593,7 @@ var
   Chunk: array[0..BufferSize - 1] of Byte;
 begin
   var Args: TXmlArgs;
-  FWasException := False;
+  FreeAndNil(FException);
 
   var Handle := FileOpen(FileName, fmOpenRead or fmShareDenyWrite);
   if Handle = INVALID_HANDLE_VALUE then
@@ -601,6 +606,9 @@ begin
       while ChunkSize > 0 do
       begin
         xmlParseChunk(ctxt, @Chunk, ChunkSize, 0);
+        // The parser is stopped: the rest of the file is not needed
+        if FException <> nil then
+          Break;
         ChunkSize := FileRead(Handle, Chunk, BufferSize);
       end;
       xmlParseChunk(ctxt, nil, 0, 1);
@@ -613,18 +621,27 @@ begin
   finally
     FileClose(Handle);
   end;
-
-  if FWasException then
-    raise Exception.Create(FExceptionMessage);
+  RaisePendingException;
 end;
 
 procedure TLX2SAXParserWrapper.DoException(E: Exception);
 begin
   Stop;
+  // A callback may still fire before libxml2 notices the stop; its exception is dropped
+  if FException <> nil then
+    Exit;
+  // E is the exception the except block of the callback is handling. Acquired, the object
+  // outlives the block instead of being freed at its end, and Parse raises it again
+  FException := Exception(AcquireExceptionObject);
+end;
 
-  FWasException := True;
-  FExceptionClass := E.ClassType;
-  FExceptionMessage := E.Message;
+procedure TLX2SAXParserWrapper.RaisePendingException;
+begin
+  if FException = nil then
+    Exit;
+  var E := FException;
+  FException := nil;
+  raise E;
 end;
 
 procedure TLX2SAXParserWrapper.PrepareContext;

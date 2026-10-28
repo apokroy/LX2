@@ -96,6 +96,14 @@
 
 ### Fixed
 
+- SAX: an exception raised by a handler (`DoStartElement`, `DoCharacters` and the rest) came out
+  of `TLX2SAXParserWrapper.Parse` as an access violation, because the parser built a new exception
+  by calling the constructor on the class reference; `ParseFile` raised a plain `Exception` with
+  the message only. `Parse` and `ParseFile` now raise the object the handler raised, with its
+  class, message and fields, and stop reading the source at it. The protected
+  fields `FWasException`, `FExceptionClass` and `FExceptionMessage` are gone: a descendant that
+  catches an exception in a handler leaves it to propagate, or calls `DoException` from its
+  except block.
 - `LX2Lib.Initialize` called from several threads at once could load the library twice, the
   second load unloading it first (`xmlCleanupParser`) under the parse of another thread. The
   first caller loads now, the others wait for it.
