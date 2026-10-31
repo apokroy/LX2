@@ -235,7 +235,12 @@ implementation
 
 procedure setDocumentLocatorCallback(ctx: Pointer; loc: xmlSAXLocatorPtr); cdecl;
 begin
-  TLX2SAXParserWrapper(ctx).SetDocumentLocator(loc);
+  try
+    TLX2SAXParserWrapper(ctx).SetDocumentLocator(loc);
+  except
+    on E: Exception do
+      TLX2SAXParserWrapper(ctx).DoException(E);
+  end;
 end;
 
 procedure startDocumentCallback(ctx: Pointer); cdecl;
