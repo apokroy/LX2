@@ -663,7 +663,7 @@ function  XmlSaveOptions(Options: TxmlSaveOptions): Integer;
 /// <c>xmlError</c> (e.g. a negative return size from a C14N dump).
 /// </summary>
 /// <remarks>Uses <c>at ReturnAddress</c> so the raised exception's call stack points at the actual failing call site rather than at this helper.</remarks>
-procedure LX2InternalError;
+procedure LX2InternalError; noreturn;
 
 const
   UTF16_STR_INIT: UInt64 = (UInt64(1) shl 32) or (UInt64(SizeOf(WideChar)) shl 16) or 1200;
@@ -1972,7 +1972,7 @@ begin
   Result := True;
 end;
 
-procedure ConvertError(const S, TypeName: string);
+procedure ConvertError(const S, TypeName: string); noreturn;
 begin
   raise EConvertError.CreateResFmt(@SXmlConvertInvalid, [S, TypeName]);
 end;

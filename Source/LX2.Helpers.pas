@@ -763,7 +763,7 @@ type
     /// <summary>Text, CDATA and whitespace from the current node on; comments, processing
     /// instructions and unexpanded entity references are passed over; stops on any other node.</summary>
     function  CollectText: RawByteString;
-    procedure RaiseReaderError(const Msg: string);
+    procedure RaiseReaderError(const Msg: string); noreturn;
     procedure RaiseNotOnElement;
   public
     { Creation. A RawByteString, a string (as UTF-8) and TBytes are parsed in place, the
