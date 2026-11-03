@@ -414,9 +414,9 @@ type
     procedure ValueBytes(out P: PByte; out Len: NativeInt; var Keep: RawByteString); virtual;
     /// <summary>ReadElementContentAsString as UTF-8, for the typed reads.</summary>
     function  ReadElementContentUtf8: RawByteString; virtual;
-    procedure RaiseError(const Msg: string);
+    procedure RaiseError(const Msg: string); noreturn;
     procedure RequireElement;
-    procedure InvalidValue(const Value: RawByteString; const Element: string; Line: Integer; const TypeName: string);
+    procedure InvalidValue(const Value: RawByteString; const Element: string; Line: Integer; const TypeName: string); noreturn;
   public
     { IXmlReader core }
     function  Get_AttributeCount: Integer; virtual; abstract;
@@ -757,6 +757,8 @@ type
     FWritten: Int64;
     procedure Emit(B: Byte); inline;
     procedure Flush;
+    // Feed past the first '=' or invalid character, one character at a time
+    function  FeedSlow(P: PByte; Len: NativeInt): Boolean;
   public
     procedure Start(Stream: TStream);
     function  Feed(P: PByte; Len: NativeInt): Boolean;
@@ -794,7 +796,69 @@ begin
   end;
 end;
 
+// Digits and whitespace before any padding: the quad, the digit count and the buffer position live in
+// locals and go back to the fields once, so the loop keeps them in registers. The first '=' or invalid
+// character hands the rest over to FeedSlow.
 function TBase64Decoder.Feed(P: PByte; Len: NativeInt): Boolean;
+var
+  Stop, Buf: PByte;
+  Quad: Cardinal;
+  Count, Used: Integer;
+  V: ShortInt;
+begin
+  if FDone or (FPadding > 0) then
+    Exit(FeedSlow(P, Len));
+  Stop := P + Len;
+  Quad := FQuad;
+  Count := FCount;
+  Used := FUsed;
+  Buf := Pointer(FBuffer);
+  while P < Stop do
+  begin
+    V := Base64Values[P^];
+    if V < 0 then
+    begin
+      if V <> Base64Blank then
+        Break;
+      Inc(P);
+      Continue;
+    end;
+    Inc(P);
+    Quad := (Quad shl 6) or Cardinal(V);
+    Inc(Count);
+    if Count = 4 then
+    begin
+      if Used > BufferSize - 3 then
+      begin
+        // Byte by byte, as Emit does, so the buffer is flushed exactly when full
+        FUsed := Used;
+        Emit(Byte(Quad shr 16));
+        Emit(Byte(Quad shr 8));
+        Emit(Byte(Quad));
+        Used := FUsed;
+        Buf := Pointer(FBuffer);
+      end
+      else
+      begin
+        Buf[Used] := Byte(Quad shr 16);
+        Buf[Used + 1] := Byte(Quad shr 8);
+        Buf[Used + 2] := Byte(Quad);
+        Inc(Used, 3);
+      end;
+      Quad := 0;
+      Count := 0;
+    end;
+  end;
+  FQuad := Quad;
+  FCount := Count;
+  FUsed := Used;
+  if P < Stop then
+    Result := FeedSlow(P, Stop - P)
+  else
+    Result := True;
+end;
+
+function TBase64Decoder.FeedSlow(P: PByte; Len: NativeInt): Boolean;
 begin
   while Len > 0 do
   begin
